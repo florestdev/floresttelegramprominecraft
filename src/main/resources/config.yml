@@ -87,5 +87,45 @@ button_copy_code: "Copy code"
 button_its_not_me: "It's not me"
 button_accept_login: "Login without code"
 
+# ============================================
+# /stats command in bot DM
+# ============================================
+stats_enabled: true
+
+# Message when player is not found in 2FA database
+stats_player_not_found: "❌ Player {player} not found in 2FA database!"
+
+# Message when player has no 2FA record (never linked Telegram)
+stats_not_linked: "❌ Player {player} has not linked Telegram. Stats unavailable."
+
+# Stats output format
+# Placeholders:
+#   {player}       - nickname
+#   {status}       - 🟢 Online / 🔴 Offline
+#   {kills}        - kills
+#   {deaths}       - deaths
+#   {money}        - money
+#   {session_time} - current session time
+#   {total_time}   - total playtime
+#   {last_ip}      - last login IP
+stats_format: |
+  📊 <b>Stats for {player}</b>
+  {status}
+  
+  ⚔️ Kills: <b>{kills}</b>
+  💀 Deaths: <b>{deaths}</b>
+  💰 Money: <b>{money}</b>
+  🕐 Total playtime: <b>{total_time}</b>
+  🌐 Last IP: <code>{last_ip}</code>
+
+# Placeholders used for stats (PlaceholderAPI)
+stats_placeholder_kills: "%statistic_player_kills%"
+stats_placeholder_deaths: "%statistic_deaths%"
+stats_placeholder_money: "%vault_eco_balance_formatted%"
+stats_placeholder_total: "%statistic_time_played%"
+
+# Date format for {last_seen}
+stats_date_format: "dd-MM-yyyy HH:mm:ss"
+
 # Discord-TG bridge
 tg_discord_message: "[Telegram] {telegram_name} -> {telegram_message}"

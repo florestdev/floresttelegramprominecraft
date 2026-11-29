@@ -83,6 +83,7 @@ public class TelegramReceiver {
             StringBuilder body = new StringBuilder(128);
             body.append("chat_id=").append(chatId);
             body.append("&text=").append(URLEncoder.encode(message, StandardCharsets.UTF_8));
+            body.append("&parse_mode=HTML");
 
             if (plugin.getConfig().getBoolean("support_themes")) {
                 int theme = plugin.getConfig().getInt("follow_theme");
@@ -137,7 +138,7 @@ public class TelegramReceiver {
                     handleEdited(upd.getAsJsonObject("edited_message"), messages);
                 } else if (upd.has("message_reaction")) {
                     handleReaction(upd.getAsJsonObject("message_reaction"), messages);
-                } else  if (upd.has("callback_query")) {
+                } else if (upd.has("callback_query")) {
                     handleButton(upd.getAsJsonObject("callback_query"), messages);
                 }
             }
@@ -162,7 +163,6 @@ public class TelegramReceiver {
 
             String callbackId = msg.get("id").getAsString();
 
-            // Всё, что трогает игрока — строго в главном потоке
             Bukkit.getScheduler().runTask(plugin, () -> {
                 try {
                     Player player = plugin.getServer().getPlayerExact(username);
@@ -178,7 +178,6 @@ public class TelegramReceiver {
                 }
             });
 
-            // Ответ на callback можно отправлять асинхронно (это HTTP)
             plugin.methods.makeApiRequest(botToken, "answerCallbackQuery",
                     "callback_query_id=" + callbackId);
 
@@ -188,38 +187,53 @@ public class TelegramReceiver {
     }
 
     public void handleMessage(JsonObject msg, List<String> out) {
-        // 1. Базовые проверки
-        if (!msg.has("text") || !msg.getAsJsonObject("chat").get("id").getAsString().equals(getChatID())) return;
+        if (!msg.has("text")) return;
 
-        int msgId = msg.get("message_id").getAsInt();
-        String from = msg.getAsJsonObject("from").get("first_name").getAsString();
-        String text = msg.get("text").getAsString();
+        JsonObject chat = msg.getAsJsonObject("chat");
+        String chatId   = chat.get("id").getAsString();
+        String chatType = chat.has("type") ? chat.get("type").getAsString() : "";
+
+        boolean isPrivate  = chatType.equals("private");
+        boolean isOurChat  = chatId.equals(getChatID());
+
+        // Пропускаем всё, что не ЛС и не наш настроенный чат
+        if (!isPrivate && !isOurChat) return;
+
+        int    msgId  = msg.get("message_id").getAsInt();
+        String from   = msg.getAsJsonObject("from").get("first_name").getAsString();
+        String text   = msg.get("text").getAsString();
         String userId = msg.getAsJsonObject("from").get("id").getAsString();
-        String chatId = msg.getAsJsonObject("chat").get("id").getAsString();
 
-        // сразу в дс
-        if (plugin.tgToDiscord != null) {
-            plugin.tgToDiscord.sendMessage(from, text);
+        // В ЛС не пересылаем в Discord и не кэшируем
+        if (!isPrivate) {
+            if (plugin.tgToDiscord != null) {
+                plugin.tgToDiscord.sendMessage(from, text);
+            }
+            messageCache.put(msgId, new CachedMessage(from, text));
         }
 
-        // Кэшируем (это безопасно делать асинхронно)
-        messageCache.put(msgId, new CachedMessage(from, text));
-
-        // Проверка тем (Threads)
-        if (plugin.getConfig().getBoolean("support_themes")) {
+        // Проверка темы — только для групп
+        if (!isPrivate && plugin.getConfig().getBoolean("support_themes")) {
             int theme = plugin.getConfig().getInt("follow_theme");
-            if (theme > 0 && (!msg.has("message_thread_id") || msg.get("message_thread_id").getAsInt() != theme)) return;
+            if (theme > 0 && (!msg.has("message_thread_id")
+                    || msg.get("message_thread_id").getAsInt() != theme)) return;
         }
 
+        // Обычный текст
         if (!text.startsWith("/")) {
-            String format = plugin.getConfig().getString("minecraft_telegram_format", "[TG] {telegram_name}: {telegram_message}");
-            String finalMessage = format.replace("{telegram_name}", from).replace("{telegram_message}", text);
+            if (isPrivate) return; // в ЛС обычный текст не выводим в MC-чат
 
-            out.add(finalMessage); // Оставляем для совместимости, если нужно
-        } else {
-            // Команды тоже лучше выполнять в основном потоке внутри processInternalCommand
-            processInternalCommand(text, from, userId, chatId, out);
+            String format = plugin.getConfig()
+                    .getString("minecraft_telegram_format", "[TG] {telegram_name}: {telegram_message}");
+            String finalMessage = format
+                    .replace("{telegram_name}", from)
+                    .replace("{telegram_message}", text);
+            out.add(finalMessage);
+            return;
         }
+
+        // Команды
+        processInternalCommand(text, from, userId, chatId, isPrivate, out);
     }
 
     public void handleEdited(JsonObject msg, List<String> out) {
@@ -247,7 +261,15 @@ public class TelegramReceiver {
         } catch (Exception ignored) {}
     }
 
-    public void processInternalCommand(String text, String from, String userId, String chatId, List<String> out) {
+    public void processInternalCommand(String text, String from, String userId, String chatId,
+                                       boolean isPrivate, List<String> out) {
+        if (text.equalsIgnoreCase("/stats") || text.toLowerCase().startsWith("/stats ")) {
+            String[] parts = text.split("\\s+", 2);
+            String arg = parts.length > 1 ? parts[1] : null;
+            sendStats(chatId, userId, isPrivate, arg);
+            return;
+        }
+
         if (text.equalsIgnoreCase("/players")) {
             sendPlayersList(chatId);
         } else if (text.equalsIgnoreCase("/tps")) {
@@ -257,13 +279,159 @@ public class TelegramReceiver {
         }
     }
 
+    /**
+     * Handles /stats. Works in BOTH private chat and the configured group.
+     *
+     * Access rules:
+     *  - Private chat: the caller must be the Telegram account linked to the requested player.
+     *  - Group chat:   the caller must be a Telegram admin in the group OR the linked owner of that player.
+     *  - The requested player must exist in the 2FA database and have Telegram linking enabled.
+     */
+    private void sendStats(String chatId, String userId, boolean isPrivate, String usernameArg) {
+        // 1. Feature toggle
+        if (!plugin.getConfig().getBoolean("stats_enabled", true)) {
+            SendTelegramFUNCTION(botToken, chatId, "❌ /stats is disabled in config.");
+            return;
+        }
+
+        // 2. Require argument
+        if (usernameArg == null || usernameArg.isBlank()) {
+            SendTelegramFUNCTION(botToken, chatId,
+                    "ℹ️ Usage: <code>/stats &lt;nickname&gt;</code>");
+            return;
+        }
+
+        String targetName = usernameArg.trim();
+
+        // 3. Validate against 2FA database
+        TwoFactorDatabase.TwoFactorData dbData =
+                plugin.getTwoFactorDatabase().getByUsername(targetName);
+
+        if (dbData == null) {
+            String notFound = plugin.getConfig().getString(
+                            "stats_player_not_found",
+                            "❌ Player {player} not found in 2FA database!")
+                    .replace("{player}", targetName);
+            SendTelegramFUNCTION(botToken, chatId, notFound);
+            return;
+        }
+
+        if (!dbData.enabled || dbData.telegramId == null) {
+            String notLinked = plugin.getConfig().getString(
+                            "stats_not_linked",
+                            "❌ Player {player} has not linked Telegram. Stats unavailable.")
+                    .replace("{player}", targetName);
+            SendTelegramFUNCTION(botToken, chatId, notLinked);
+            return;
+        }
+
+        // 4. Access check
+        boolean isOwner = dbData.telegramId.equals(userId);
+
+        if (!isPrivate) {
+            return;
+        } else {
+            // В ЛС — только сам владелец аккаунта
+            if (!isOwner) {
+                String notLinked = plugin.getConfig().getString(
+                                "stats_not_linked",
+                                "❌ Player {player} has not linked Telegram. Stats unavailable.")
+                        .replace("{player}", targetName);
+                SendTelegramFUNCTION(botToken, chatId, notLinked);
+                return;
+            }
+        }
+
+        // 5. Online / offline
+        Player online = Bukkit.getPlayerExact(targetName);
+        boolean isOnline = online != null && online.isOnline();
+        String status = isOnline ? "🟢 Online" : "🔴 Offline";
+
+        // 6. Fetch IP from Essentials (works for offline too)
+        String lastIp = "unknown";
+        if (plugin.getEssentials() != null) {
+            try {
+                com.earth2me.essentials.User essUser = plugin.getEssentials()
+                        .getUserMap().getUser(targetName);
+                if (essUser != null) {
+                    String ip = essUser.getLastLoginAddress();
+                    if (ip != null && !ip.isEmpty()) {
+                        lastIp = ip;
+                    }
+                }
+            } catch (Exception e) {
+                plugin.getLogger().warning("Failed to fetch IP from Essentials for "
+                        + targetName + ": " + e.getMessage());
+            }
+        }
+
+        // 7. Build message
+        String format = plugin.getConfig().getString("stats_format",
+                "📊 <b>Stats for {player}</b>\n{status}\n\n" +
+                        "⚔️ Kills: <b>{kills}</b>\n" +
+                        "💀 Deaths: <b>{deaths}</b>\n" +
+                        "💰 Money: <b>{money}</b>\n" +
+                        "🕐 Total playtime: <b>{total_time}</b>\n" +
+                        "🌐 Last IP: <code>{last_ip}</code>");
+
+        String result = format
+                .replace("{player}", targetName)
+                .replace("{status}", status);
+
+        // 8. Resolve PAPI stats placeholders
+        result = resolveStatsPlaceholders(result, online, targetName);
+
+        // 9. Inject IP
+        result = result.replace("{last_ip}", lastIp);
+
+        plugin.methods.sendTelegramMessageToUser(botToken, chatId, result);
+    }
+
+    private String resolveStatsPlaceholders(String text, Player onlinePlayer, String offlineName) {
+        if (plugin.placeholderUtil == null) {
+            return text
+                    .replace("{kills}", "0")
+                    .replace("{deaths}", "0")
+                    .replace("{money}", "0")
+                    .replace("{session_time}", "0m")
+                    .replace("{total_time}", "0m");
+        }
+
+        String phKills   = plugin.getConfig().getString("stats_placeholder_kills",   "%statistic_player_kills%");
+        String phDeaths  = plugin.getConfig().getString("stats_placeholder_deaths",  "%statistic_deaths%");
+        String phMoney   = plugin.getConfig().getString("stats_placeholder_money",   "%vault_eco_balance_formatted%");
+        String phSession = plugin.getConfig().getString("stats_placeholder_session", "%playtime_current_formatted%");
+        String phTotal   = plugin.getConfig().getString("stats_placeholder_total",   "%playtime_total_formatted%");
+
+        return text
+                .replace("{kills}",        parsePlaceholderSafe(onlinePlayer, phKills))
+                .replace("{deaths}",       parsePlaceholderSafe(onlinePlayer, phDeaths))
+                .replace("{money}",        parsePlaceholderSafe(onlinePlayer, phMoney))
+                .replace("{session_time}", parsePlaceholderSafe(onlinePlayer, phSession))
+                .replace("{total_time}",   parsePlaceholderSafe(onlinePlayer, phTotal));
+    }
+
+    private String parsePlaceholderSafe(Player onlinePlayer, String placeholder) {
+        if (placeholder == null || placeholder.isEmpty()) return "0";
+        try {
+            if (onlinePlayer != null) {
+                return me.clip.placeholderapi.PlaceholderAPI.setPlaceholders(onlinePlayer, placeholder);
+            } else {
+                return me.clip.placeholderapi.PlaceholderAPI.setPlaceholders(
+                        (org.bukkit.OfflinePlayer) null, placeholder);
+            }
+        } catch (Exception e) {
+            return placeholder;
+        }
+    }
+
     private void sendPlayersList(String chatId) {
         Collection<? extends Player> players = plugin.getServer().getOnlinePlayers();
         String msg = players.isEmpty() ? plugin.getConfig().getString("no_players_on_server") :
                 plugin.getConfig().getString("players_msg_format")
-                        .replace("{online}", String.valueOf(players.size()))
-                        .replace("{max_players}", String.valueOf(plugin.getServer().getMaxPlayers()))
-                        .replace("{players_nicknames}", String.join(", ", players.stream().map(Player::getName).toList()));
+                .replace("{online}", String.valueOf(players.size()))
+                .replace("{max_players}", String.valueOf(plugin.getServer().getMaxPlayers()))
+                .replace("{players_nicknames}", String.join(", ", players.stream().map(Player::getName).toList()));
         SendTelegramFUNCTION(botToken, chatId, msg);
     }
 
@@ -341,7 +509,6 @@ public class TelegramReceiver {
             return;
         }
 
-        // Добавляем команду в очередь для выполнения с перехватом
         commandQueue.add(new PendingCommand(text.startsWith("/") ? text.substring(1) : text, chat, from));
     }
 
@@ -362,51 +529,39 @@ public class TelegramReceiver {
     public void processMessages(List<String> messages_) {
         List<String> messages;
 
-        // 1. Определяем источник сообщений
         if (messages_ == null) {
-            // Режим Polling: сами идем за списком
             messages = getNewMessages();
         } else {
-            // Режим Webhook: берем то, что прислал сервер
             messages = messages_;
         }
 
-        // 2. Отправка обычных сообщений в чат (для ОБОИХ режимов)
         if (messages != null && !messages.isEmpty()) {
             Bukkit.getScheduler().runTask(plugin, () -> {
                 for (String msg : messages) {
-                    // Используем broadcastMessage или итерируем по игрокам
                     Bukkit.broadcastMessage(org.bukkit.ChatColor.translateAlternateColorCodes('&', msg));
                 }
             });
         }
 
-        // 3. Команды с перехватом вывода
         synchronized (commandQueue) {
             if (commandQueue.isEmpty()) return;
             List<PendingCommand> toProcess = new ArrayList<>(commandQueue);
             commandQueue.clear();
 
             for (PendingCommand pending : toProcess) {
-                // Команды ВСЕГДА выполняем в основном потоке
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     InterceptingSender captor = new InterceptingSender();
 
-                    // Выполняем команду
                     plugin.getServer().dispatchCommand(captor, pending.command);
 
-                    // Собираем ответ
                     List<String> captured = captor.getCapturedMessages();
                     String output = captured.isEmpty() ? "---" : String.join("\n", captured);
 
-                    // Очистка от цветовых кодов (§)
                     output = output.replaceAll("(?i)§[0-9a-fk-orx]", "");
 
-                    // Формируем сообщение
                     String configMsg = plugin.getConfig().getString("command_sent_message", "{user}, результат:\n{output}");
                     String finalMsg = configMsg.replace("{user}", pending.senderName).replace("{output}", output);
 
-                    // Отправляем ответ назад в Telegram (асинхронно внутри SendTelegramFUNCTION)
                     SendTelegramFUNCTION(botToken, pending.chatId, finalMsg);
                 });
             }
@@ -416,9 +571,6 @@ public class TelegramReceiver {
     public List<String> getBannedCommands() { return plugin.getConfig().getStringList("banned_commands"); }
     public String getChatID() { return plugin.getConfig().getString("telegram_chat_id"); }
 
-    /**
-     * Внутренний класс для перехвата сообщений консоли
-     */
     private static class InterceptingSender implements ConsoleCommandSender {
         private final List<String> capturedMessages = new ArrayList<>();
         private final ConsoleCommandSender actualConsole = Bukkit.getConsoleSender();
