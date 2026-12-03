@@ -92,7 +92,7 @@ The Unlicensed — бесплатно, открыто
 <dependency>
 	    <groupId>com.github.florestdev</groupId>
 	    <artifactId>floresttelegramprominecraft</artifactId>
-	    <version>14.0-stable</version>
+	    <version>16.0-stable</version>
 	</dependency>
 ```
 ---
