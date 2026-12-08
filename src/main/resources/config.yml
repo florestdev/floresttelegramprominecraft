@@ -14,6 +14,7 @@ type-auth: "polling"
 webhook-ip: 0.0.0.0
 webhook-port: 80
 webhook-url: "https://abc.ngrok.io/webhook" # URL for access your webhook. USE NGINX/NGROK for TLS/SSL.
+webhook-secret: "" # secret token for X-Telegram-Bot-Api-Secret-Token (auto-generated if empty)
 
 # On server starting/stopping.
 hello_message: "Hello, buddy! You're cool."
@@ -26,8 +27,7 @@ command_was_banned: "{user}, sorry, but this command was banned by config.yml." 
 commands_was_disabled: "{user}, all commands was disabled on this server." # you must write {user}.
 banned_commands: # Write here your banned commands!
   - '/example' # write all for disable this function
-additional_admins: # write admins' IDs, who haven't got permissions in group (admin's permissions).
-  - '111'
+additional_admins: [] # write admins' IDs, who haven't got permissions in group (admin's permissions).
 
 # JOIN / LEAVE
 human_joined: "{user} joined our server." # you must write {user}. ({prefix} is optional)
@@ -41,6 +41,10 @@ whitelist_commands:
 
 blacklist_commands: # works if whitelist_commands = all
   - '/msg'
+  - '/login'
+  - '/register'
+  - '/reg'
+  - '/l'
 
 # For messages' restrictions
 enable_restrictions_for_messages: false
