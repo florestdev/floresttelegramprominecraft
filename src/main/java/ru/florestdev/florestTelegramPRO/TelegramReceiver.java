@@ -404,12 +404,12 @@ public class TelegramReceiver {
                         "Last IP: <code>{last_ip}</code>");
 
         String result = format
-                .replace("{player}", targetName)
-                .replace("{status}", status);
+                .replace("{player}", escapeHtml(targetName))
+                .replace("{status}", escapeHtml(status));
         result = resolveStatsPlaceholders(result, online);
-        result = result.replace("{last_ip}", lastIp);
+        result = result.replace("{last_ip}", escapeHtml(lastIp));
 
-        plugin.methods.sendTelegramMessageToUser(botToken, chatId, result);
+        plugin.methods.sendTelegramHtmlToUser(botToken, chatId, result);
     }
 
     private String resolveStatsPlaceholders(String text, Player onlinePlayer) {
@@ -429,11 +429,11 @@ public class TelegramReceiver {
         String phTotal = plugin.getConfig().getString("stats_placeholder_total", "%playtime_total_formatted%");
 
         return text
-                .replace("{kills}", parsePlaceholderSafe(onlinePlayer, phKills))
-                .replace("{deaths}", parsePlaceholderSafe(onlinePlayer, phDeaths))
-                .replace("{money}", parsePlaceholderSafe(onlinePlayer, phMoney))
-                .replace("{session_time}", parsePlaceholderSafe(onlinePlayer, phSession))
-                .replace("{total_time}", parsePlaceholderSafe(onlinePlayer, phTotal));
+                .replace("{kills}", escapeHtml(parsePlaceholderSafe(onlinePlayer, phKills)))
+                .replace("{deaths}", escapeHtml(parsePlaceholderSafe(onlinePlayer, phDeaths)))
+                .replace("{money}", escapeHtml(parsePlaceholderSafe(onlinePlayer, phMoney)))
+                .replace("{session_time}", escapeHtml(parsePlaceholderSafe(onlinePlayer, phSession)))
+                .replace("{total_time}", escapeHtml(parsePlaceholderSafe(onlinePlayer, phTotal)));
     }
 
     private String parsePlaceholderSafe(Player onlinePlayer, String placeholder) {
@@ -699,12 +699,21 @@ public class TelegramReceiver {
                     output = output.replaceAll("(?i)§[0-9a-fk-orx]", "");
 
                     String configMsg = plugin.getConfig().getString("command_sent_message", "{user}, результат:\n{output}");
-                    String finalMsg = configMsg.replace("{user}", pending.senderName).replace("{output}", output);
+                    String finalMsg = configMsg
+                            .replace("{user}", escapeHtml(pending.senderName))
+                            .replace("{output}", escapeHtml(output));
 
                     SendTelegramFUNCTION(botToken, pending.chatId, finalMsg);
                 });
             }
         }
+    }
+
+    private static String escapeHtml(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return text.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;");
     }
 
     public List<String> getBannedCommands() {
