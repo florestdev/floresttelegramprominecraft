@@ -93,7 +93,12 @@ public class TwoFactorDatabase {
     }
 
     public void saveOrUpdate(UUID uuid, String username, String telegramId, String code, long expires, boolean enabled) {
-        String sql = """
+        String updateByUuidSql = """
+            UPDATE twofa
+            SET username = ?, telegram_id = ?, code = ?, code_expires = ?, enabled = ?, attempts = 0, last_attempt = 0
+            WHERE uuid = ?
+        """;
+        String insertSql = """
             INSERT INTO twofa (uuid, username, telegram_id, code, code_expires, enabled, attempts, last_attempt)
             VALUES (?, ?, ?, ?, ?, ?, 0, 0)
             ON CONFLICT(username) DO UPDATE SET
@@ -106,15 +111,29 @@ public class TwoFactorDatabase {
                 last_attempt = 0
         """;
 
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement pstmt = conn.prepareStatement(sql)) {
-            pstmt.setString(1, uuid != null ? uuid.toString() : null);
-            pstmt.setString(2, username);
-            pstmt.setString(3, telegramId);
-            pstmt.setString(4, code);
-            pstmt.setLong(5, expires);
-            pstmt.setBoolean(6, enabled);
-            pstmt.executeUpdate();
+        try (Connection conn = dataSource.getConnection()) {
+            if (uuid != null) {
+                try (PreparedStatement up = conn.prepareStatement(updateByUuidSql)) {
+                    up.setString(1, username);
+                    up.setString(2, telegramId);
+                    up.setString(3, code);
+                    up.setLong(4, expires);
+                    up.setBoolean(5, enabled);
+                    up.setString(6, uuid.toString());
+                    if (up.executeUpdate() > 0) {
+                        return;
+                    }
+                }
+            }
+            try (PreparedStatement pstmt = conn.prepareStatement(insertSql)) {
+                pstmt.setString(1, uuid != null ? uuid.toString() : null);
+                pstmt.setString(2, username);
+                pstmt.setString(3, telegramId);
+                pstmt.setString(4, code);
+                pstmt.setLong(5, expires);
+                pstmt.setBoolean(6, enabled);
+                pstmt.executeUpdate();
+            }
         } catch (SQLException e) {
             plugin.getLogger().log(Level.SEVERE, "Ошибка сохранения 2FA данных для " + username, e);
         }
