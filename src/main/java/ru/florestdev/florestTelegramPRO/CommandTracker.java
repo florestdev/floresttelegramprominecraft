@@ -51,7 +51,7 @@ public class CommandTracker implements Listener {
 
         String message = format
                 .replace("{user}", player.getName())
-                .replace("{command}", "/" + baseCommand);
+                .replace("{command}", command);
 
         methods.sendTelegramMessage(token, chatId, message);
     }
