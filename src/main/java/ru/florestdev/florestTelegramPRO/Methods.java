@@ -235,7 +235,6 @@ public class Methods {
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody))
                 .build();
 
-        HttpClient client = HttpClient.newHttpClient();
         return client.sendAsync(request, HttpResponse.BodyHandlers.ofString())
                 .thenAccept(response -> {
                     if (response.statusCode() == 200) {
@@ -262,7 +261,6 @@ public class Methods {
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody))
                 .build();
 
-        HttpClient client = HttpClient.newHttpClient();
         return client.sendAsync(request, HttpResponse.BodyHandlers.ofString())
                 .thenAccept(response -> {
                     if (response.statusCode() == 200) {
@@ -276,6 +274,10 @@ public class Methods {
                     plugin.getLogger().severe("Exception while unrestricting chat: " + e.getMessage());
                     return null;
                 });
+    }
+
+    public void close() {
+        client.close();
     }
 
 }
