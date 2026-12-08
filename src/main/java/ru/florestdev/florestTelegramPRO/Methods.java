@@ -86,22 +86,30 @@ public class Methods {
     }
 
     public CompletableFuture<Void> sendTelegramMessageToUser(String botToken, String userId, String message) {
-        return sendTelegramMessageToUser(botToken, userId, message, null);
+        return sendToUser(botToken, userId, message, null, null);
     }
 
-    /**
-     * @param inlineKeyboard JSON-строка reply_markup, например:
-     *                       {"inline_keyboard":[[{"text":"Это я","callback_data":"Nick|its_me"},
-     *                                            {"text":"Это не я","callback_data":"Nick|its_not_me"}]]}
-     *                       Можно передать null — тогда отправится обычное сообщение.
-     */
+    public CompletableFuture<Void> sendTelegramHtmlToUser(String botToken, String userId, String htmlMessage) {
+        return sendToUser(botToken, userId, htmlMessage, null, "HTML");
+    }
+
     public CompletableFuture<Void> sendTelegramMessageToUser(String botToken, String userId,
                                                              String message, String inlineKeyboard) {
+        return sendToUser(botToken, userId, message, inlineKeyboard, null);
+    }
+
+    private CompletableFuture<Void> sendToUser(String botToken, String userId,
+                                               String message, String inlineKeyboard, String parseMode) {
         String url = String.format("https://api.telegram.org/bot%s/sendMessage", botToken);
 
         StringBuilder requestBody = new StringBuilder()
                 .append("chat_id=").append(URLEncoder.encode(userId, StandardCharsets.UTF_8))
                 .append("&text=").append(URLEncoder.encode(message, StandardCharsets.UTF_8));
+
+        if (parseMode != null && !parseMode.isBlank()) {
+            requestBody.append("&parse_mode=")
+                    .append(URLEncoder.encode(parseMode, StandardCharsets.UTF_8));
+        }
 
         if (inlineKeyboard != null && !inlineKeyboard.isBlank()) {
             requestBody.append("&reply_markup=")
