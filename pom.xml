@@ -61,10 +61,6 @@
                                     <shadedPattern>ru.florestdev.florestTelegramPRO.libs.hikari</shadedPattern>
                                 </relocation>
                                 <relocation>
-                                    <pattern>org.sqlite</pattern>
-                                    <shadedPattern>ru.florestdev.florestTelegramPRO.libs.sqlite</shadedPattern>
-                                </relocation>
-                                <relocation>
                                     <pattern>org.json</pattern>
                                     <shadedPattern>ru.florestdev.florestTelegramPRO.libs.json</shadedPattern>
                                 </relocation>

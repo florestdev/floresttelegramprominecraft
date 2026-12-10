@@ -4,32 +4,60 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.logging.Level;
 
 public class WebServer {
+
+    private static final int MAX_BODY_BYTES = 1_048_576;
+    private static final String SECRET_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     private final FlorestTelegramPRO tg;
+    private final String secretToken;
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+    private ExecutorService executor;
     public HttpServer server = null;
 
     public WebServer(FlorestTelegramPRO tg) {
         this.tg = tg;
+        String configured = tg.getConfig().getString("webhook-secret", "");
+        this.secretToken = (configured != null && !configured.isBlank())
+                ? configured.trim()
+                : generateSecretToken();
     }
 
-    /**
-     * Метод для обработки JSON от Вебхука
-     */
+    private static String generateSecretToken() {
+        StringBuilder sb = new StringBuilder(32);
+        for (int i = 0; i < 32; i++) {
+            sb.append(SECRET_ALPHABET.charAt(SECURE_RANDOM.nextInt(SECRET_ALPHABET.length())));
+        }
+        return sb.toString();
+    }
+
     public List<String> getNewMessages(String body) {
         List<String> messages = new ArrayList<>();
         try {
-            // В вебхуке корень JSON - это и есть сам объект Update
             JsonObject upd = JsonParser.parseString(body).getAsJsonObject();
-
-            // Проверяем, что это вообще апдейт (наличие id)
             if (!upd.has("update_id")) return messages;
 
             if (upd.has("message")) {
@@ -46,7 +74,6 @@ public class WebServer {
             } else if (upd.has("callback_query")) {
                 tg.telegramReceiver.handleButton(upd.getAsJsonObject("callback_query"), messages);
             }
-
         } catch (Exception e) {
             tg.getLogger().warning("Ошибка парсинга JSON вебхука: " + e.getMessage());
         }
@@ -54,32 +81,31 @@ public class WebServer {
     }
 
     public void registerWebhookAsync() {
-        tg.getServer().getScheduler().runTaskAsynchronously(tg, () -> {
+        Sched.runAsync(tg, () -> {
             try {
-                String token = tg.getConfig().getString("telegram_bot_token");
-                String webhookUrl = tg.getConfig().getString("webhook-url");
-                String allowedUpdates = URLEncoder.encode(
-                        "[\"message\",\"edited_message\",\"message_reaction\",\"callback_query\"]",
-                        StandardCharsets.UTF_8);
+                String token = tg.getConfig().getString("telegram_bot_token", "");
+                String webhookUrl = tg.getConfig().getString("webhook-url", "");
+                String allowedUpdates = "[\"message\",\"edited_message\",\"message_reaction\",\"callback_query\"]";
 
-                String requestUrl = String.format(
-                        "https://api.telegram.org/bot%s/setWebhook?url=%s&allowed_updates=%s",
-                        token,
-                        URLEncoder.encode(webhookUrl, StandardCharsets.UTF_8),
-                        allowedUpdates);  // ← без повторного encode
+                String body = "url=" + URLEncoder.encode(webhookUrl, StandardCharsets.UTF_8)
+                        + "&secret_token=" + URLEncoder.encode(secretToken, StandardCharsets.UTF_8)
+                        + "&allowed_updates=" + URLEncoder.encode(allowedUpdates, StandardCharsets.UTF_8);
 
-                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(requestUrl).openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(5000);
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create("https://api.telegram.org/bot" + token + "/setWebhook"))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build();
 
-                if (conn.getResponseCode() == 200) {
-                    tg.getLogger().info("§a[Telegram] Вебхук успешно зарегистрирован!");
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() == 200) {
+                    tg.getLogger().info("Вебхук Telegram зарегистрирован с secret_token");
                 } else {
-                    tg.getLogger().warning("§c[Telegram] Ошибка регистрации вебхука! Код: " + conn.getResponseCode());
+                    tg.getLogger().warning("Ошибка регистрации вебхука! Код: " + response.statusCode());
                 }
-                conn.disconnect();
             } catch (Exception e) {
-                tg.getLogger().severe("Ошибка при регистрации вебхука: " + e.getMessage());
+                tg.getLogger().log(Level.SEVERE, "Ошибка при регистрации вебхука", e);
             }
         });
     }
@@ -93,45 +119,93 @@ public class WebServer {
 
             server.createContext("/webhook", exchange -> {
                 try {
-                    // 1. Читаем входящий JSON
-                    java.io.InputStream inputStream = exchange.getRequestBody();
-                    java.util.Scanner scanner = new java.util.Scanner(inputStream).useDelimiter("\\A");
-                    String jsonString = scanner.hasNext() ? scanner.next() : "";
+                    if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                        sendText(exchange, 405, "Method Not Allowed");
+                        return;
+                    }
 
-                    // 2. Отправляем ответ "OK"
-                    String response = "OK";
-                    exchange.sendResponseHeaders(200, response.length());
-                    exchange.getResponseBody().write(response.getBytes());
-                    exchange.close();
+                    String headerSecret = exchange.getRequestHeaders().getFirst("X-Telegram-Bot-Api-Secret-Token");
+                    if (headerSecret == null || !MessageDigest.isEqual(
+                            headerSecret.getBytes(StandardCharsets.UTF_8),
+                            secretToken.getBytes(StandardCharsets.UTF_8))) {
+                        sendText(exchange, 403, "Forbidden");
+                        return;
+                    }
 
-                    // 3. Обрабатываем полученные данные
+                    String contentLength = exchange.getRequestHeaders().getFirst("Content-Length");
+                    if (contentLength != null) {
+                        try {
+                            if (Long.parseLong(contentLength.trim()) > MAX_BODY_BYTES) {
+                                sendText(exchange, 413, "Payload Too Large");
+                                return;
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+
+                    String jsonString = readBoundedBody(exchange.getRequestBody(), MAX_BODY_BYTES);
+                    if (jsonString == null) {
+                        sendText(exchange, 413, "Payload Too Large");
+                        return;
+                    }
+
+                    sendText(exchange, 200, "OK");
+
                     if (!jsonString.isEmpty()) {
                         List<String> messages = getNewMessages(jsonString);
-                        // Прокидываем в ресивер для вывода в чат или выполнения команд
                         tg.telegramReceiver.processMessages(messages);
                     }
                 } catch (Exception e) {
-                    tg.getLogger().warning("Ошибка обработки запроса: " + e.getMessage());
+                    tg.getLogger().warning("Ошибка обработки webhook запроса: " + e.getMessage());
+                } finally {
+                    exchange.close();
                 }
             });
 
-            server.setExecutor(Executors.newFixedThreadPool(2));
+            executor = Executors.newFixedThreadPool(2);
+            server.setExecutor(executor);
             server.start();
 
-            tg.getLogger().info("§a[Web] Сервер запущен на " + address + ":" + port);
-
-            // Авто-регистрация в ТГ при старте
+            tg.getLogger().info("Webhook сервер запущен на " + address + ":" + port);
             registerWebhookAsync();
-
         } catch (IOException e) {
-            tg.getLogger().severe("Не удалось запустить веб-сервер: " + e.getMessage());
+            tg.getLogger().log(Level.SEVERE, "Не удалось запустить webhook сервер", e);
+        }
+    }
+
+    private static String readBoundedBody(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int total = 0;
+        int read;
+        while ((read = in.read(buf)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                return null;
+            }
+            out.write(buf, 0, read);
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static void sendText(com.sun.net.httpserver.HttpExchange exchange, int status, String text) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
         }
     }
 
     public void stopWebServer() {
         if (server != null) {
             server.stop(0);
-            tg.getLogger().info("§7Веб-сервер остановлен.");
+            server = null;
+            tg.getLogger().info("Webhook сервер остановлен");
         }
+        if (executor != null) {
+            executor.shutdownNow();
+            executor = null;
+        }
+        httpClient.close();
     }
 }

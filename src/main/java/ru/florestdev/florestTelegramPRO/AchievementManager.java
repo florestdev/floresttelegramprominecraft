@@ -14,7 +14,6 @@ import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
 
-import java.net.http.HttpClient;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -26,7 +25,6 @@ public class AchievementManager implements Listener {
 
     private final Plugin plugin;
     private final FlorestTelegramPRO main;
-    private static final HttpClient httpClient = HttpClient.newHttpClient();
     private static final Pattern HEX_GRADIENT_PATTERN = Pattern.compile("(?i)&#[0-9A-F]{6}");
     private static final Pattern MC_FORMAT_PATTERN = Pattern.compile("(?i)[§&][0-9A-FK-OR]");
     public final Methods methods;
@@ -45,10 +43,11 @@ public class AchievementManager implements Listener {
                 .orElse("Unknown Advancement");
         String bot_token = plugin.getConfig().getString("telegram_bot_token");
         String chatId = plugin.getConfig().getString("telegram_chat_id");
-        String message = plugin.getConfig().getString("format_advancements")
+        String message = plugin.getConfig().getString("format_advancements", "{prefix}{user} получил достижение: {advancement}")
                 .replace("{user}", player.getName())
                 .replace("{advancement}", advancementTitle);
 
+        String prefix = "";
         if (plugin.getConfig().getBoolean("support_prefix")) {
             RegisteredServiceProvider<LuckPerms> provider = Bukkit.getServicesManager().getRegistration(LuckPerms.class);
             if (provider != null) {
@@ -56,21 +55,17 @@ public class AchievementManager implements Listener {
                 User user = api.getUserManager().getUser(player.getUniqueId());
                 if (user != null) {
                     List<Group> list = new ArrayList<>(user.getInheritedGroups(user.getQueryOptions()));
-                    if (list.isEmpty()) {
-                        message = message.replace("{prefix}", "");
-                    } else {
+                    if (!list.isEmpty()) {
                         Collection<PrefixNode> groupPrefixes = list.getFirst().getNodes(NodeType.PREFIX);
                         if (!groupPrefixes.isEmpty()) {
-                            message = message.replace("{prefix}", removeMinecraftFormatting(groupPrefixes.stream().toList().getFirst().getMetaValue()));
-                        } else {
-                            message = message.replace("{prefix}", "");
+                            prefix = removeMinecraftFormatting(groupPrefixes.stream().toList().getFirst().getMetaValue());
                         }
                     }
                 }
             }
         }
+        message = message.replace("{prefix}", prefix);
 
-        // 🔥 ПАРСИМ ПЛЕЙСХОЛДЕРЫ PLACEHOLDERAPI
         if (main.placeholderUtil != null) {
             message = main.placeholderUtil.parsePlaceholders(player, message);
         }

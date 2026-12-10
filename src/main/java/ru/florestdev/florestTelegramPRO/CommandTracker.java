@@ -2,17 +2,18 @@ package ru.florestdev.florestTelegramPRO;
 
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
-import org.bukkit.plugin.Plugin;
 
-import java.net.http.HttpClient;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 public class CommandTracker implements Listener {
 
     private final FlorestTelegramPRO main;
-    private static final HttpClient httpClient = HttpClient.newHttpClient();
     public final Methods methods;
 
     public CommandTracker(FlorestTelegramPRO main, Methods methods) {
@@ -22,52 +23,64 @@ public class CommandTracker implements Listener {
 
     public void register() {
         main.getServer().getPluginManager().registerEvents(this, main);
-        main.getLogger().info("CommandTracker registered!");
+        main.getLogger().info("CommandTracker зарегистрирован");
     }
 
-    public List<String> banned() {
-        return main.getConfig().getStringList("blacklist_commands");
-    }
-
-    public List<String> whitelisted() {
-        return main.getConfig().getStringList("whitelist_commands");
-    }
-
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerCommandPreprocess(PlayerCommandPreprocessEvent event) {
-        if (!event.isCancelled()) {
-            String command = event.getMessage();
-            if (command.startsWith("/")) {
-                Player player = event.getPlayer();
-                String commandName = command.split(" ")[0];
+        String command = event.getMessage();
+        if (!command.startsWith("/")) return;
 
-                boolean shouldSend = false;
+        Player player = event.getPlayer();
+        String baseCommand = normalizeCommand(command);
+        if (baseCommand.isEmpty()) return;
 
-                if (whitelisted().contains("all")) {
-                    if (!banned().contains(command) && !banned().contains(commandName)) {
-                        shouldSend = true;
-                    }
-                } else {
-                    if (whitelisted().contains(commandName)) {
-                        shouldSend = true;
-                    }
-                }
+        Set<String> whitelist = normalizeList(main.getConfig().getStringList("whitelist_commands"));
+        Set<String> blacklist = normalizeList(main.getConfig().getStringList("blacklist_commands"));
 
-                if (shouldSend) {
-                    String token = main.getConfig().getString("telegram_bot_token");
-                    String chatId = main.getConfig().getString("telegram_chat_id");
-                    String message = main.getConfig().getString("human_process_command")
-                            .replace("{user}", player.getName())
-                            .replace("{command}", commandName);
+        if (blacklist.contains(baseCommand)) return;
+        if (!whitelist.contains("all") && !whitelist.contains(baseCommand)) return;
 
-                    // 🔥 ПАРСИМ ПЛЕЙСХОЛДЕРЫ PLACEHOLDERAPI
-                    if (main.placeholderUtil != null) {
-                        message = main.placeholderUtil.parsePlaceholders(player, message);
-                    }
+        String token = main.getConfig().getString("telegram_bot_token");
+        String chatId = main.getConfig().getString("telegram_chat_id");
+        String format = main.getConfig().getString("human_process_command", "{user} wrote: {command}");
 
-                    methods.sendTelegramMessage(token, chatId, message);
-                }
+        if (main.placeholderUtil != null) {
+            format = PlaceholderUtil.parsePlaceholders(player, format);
+        }
+
+        String message = format
+                .replace("{user}", player.getName())
+                .replace("{command}", command);
+
+        methods.sendTelegramMessage(token, chatId, message);
+    }
+
+    private static Set<String> normalizeList(List<String> entries) {
+        Set<String> result = new HashSet<>();
+        for (String entry : entries) {
+            if (entry == null) continue;
+            String norm = normalizeCommand(entry);
+            if (!norm.isEmpty()) {
+                result.add(norm);
             }
         }
+        return result;
+    }
+
+    private static String normalizeCommand(String raw) {
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        while (s.startsWith("/")) {
+            s = s.substring(1);
+        }
+        int space = s.indexOf(' ');
+        if (space >= 0) {
+            s = s.substring(0, space);
+        }
+        int colon = s.indexOf(':');
+        if (colon >= 0) {
+            s = s.substring(colon + 1);
+        }
+        return s;
     }
 }
